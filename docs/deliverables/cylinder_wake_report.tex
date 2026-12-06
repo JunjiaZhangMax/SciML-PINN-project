@@ -1,0 +1,286 @@
+﻿% Main file for the SciML course paper. Compile with pdfLaTeX or XeLaTeX.
+% Fill in the author list and submission date below.
+% Upload final figures as figures/figure-01.pdf, figures/figure-02.pdf, etc.
+\documentclass[11pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\captionsetup{font=small,labelfont=bf}
+\captionsetup[algorithm]{font=normalsize,labelfont=bf,textfont=normalfont,
+  labelsep=space,justification=raggedright,singlelinecheck=false}
+\setlength{\emergencystretch}{2em}
+
+\newcommand{\paperfigure}[4][htbp]{%
+  \begin{figure}[#1]\centering
+  \includegraphics[width=.94\linewidth,height=.33\textheight,keepaspectratio]{figures/figure-#2.pdf}
+  \caption{#4}\label{fig:#3}\end{figure}}
+
+\title{Assessing the Reliability of Physics-Informed Neural Networks for Cylinder-Wake Flow: Forward Prediction and Inverse Identification}
+\author{Ziqi Shen, Juncheng Zhu, Junjia Zhang\\[3pt]
+NYU Shanghai\\
+Scientific Machine Learning}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+We test a continuous-time physics-informed neural network on two tasks in a cylinder wake: inferring Navier--Stokes coefficients from velocity measurements and predicting interior flow from initial and boundary velocities. With 5,000 clean observations, both coefficient errors were below 0.7\% and centered pressure error was 1.88\%. With 100 noisy observations and separate collocation points, both coefficients approached zero despite a lower training loss. Across 40,000 common interior test points through \(t=8\), transverse velocity errors were 37.29\% for the original long-interval model, 21.47\% for three sliding windows, and 9.08\% for a single \([0,8]\) model with the same total iteration allowance as the windows. In a separate controlled experiment across 5 paired seeds, increasing coverage reduced mean clean transverse velocity error from 123.8\% to 23.9\% at a fixed optimizer budget.
+
+\end{abstract}
+
+
+\section{Introduction}
+
+A cylinder wake offers two ways to test whether a physics-informed neural network (PINN) has learned the flow. Given velocity measurements, can it recover the coefficients of the momentum equations and the unmeasured pressure? Given those coefficients and velocities only at the initial time and the boundaries, can it sustain the alternating transverse motion downstream? Both tasks use the continuous-time PINN of Raissi et al.~\cite{raissi2019}. Its momentum residuals link velocity and pressure~\cite{cai2021}, while the difficulty of optimizing several constraints makes training loss alone an uncertain guide to field accuracy~\cite{wang2021,krishnapriyan2021}.
+
+We assess reliability by comparing predictions with clean, held-out flow fields. For inverse identification, we examine a clean baseline, its Adam and L-BFGS checkpoints, and a sparse, noisy stress test. For forward prediction, we track when a full-interval model loses wake amplitude and test whether overlapping time windows can carry the velocity field forward. The pilots vary jointly in sampling, noise, and collocation. A separate paired factorial experiment isolates observation density and noise at fixed collocation and optimizer budget. The forward study includes a single \([0,8]\) control to compare joint and windowed training at the same horizon and total iteration allowance. These comparisons establish what happened in each configuration and motivate more tightly controlled tests.
+
+\section{Cylinder-Wake Problem}
+
+We use the nondimensional \texttt{cylinder\_nektar\_wake.mat} dataset from Raissi et al.~\cite{raissi2019}. The reference flow has Reynolds number \(\mathrm{Re}=100\), with 5,000 spatial locations sampled at 200 times. The computational window is \(x\in[1,8]\), \(y\in[-2,2]\), and \(t\in[0,19.9]\). This rectangle lies downstream of the cylinder, so the modeled region contains the wake without the cylinder boundary.
+
+For horizontal velocity \(u\), vertical velocity \(v\), and pressure \(p\), the governing equations are
+\begin{equation}
+\begin{aligned}
+u_t+\lambda_1(uu_x+vu_y)&=-p_x+\lambda_2\Delta u,\\
+v_t+\lambda_1(uv_x+vv_y)&=-p_y+\lambda_2\Delta v,\\
+u_x+v_y&=0.
+\end{aligned}
+\label{eq:navier-stokes}
+\end{equation}
+Here \(\Delta=\partial_{xx}+\partial_{yy}\) is the spatial Laplacian. The convection and diffusion coefficients have reference values \(\lambda_1^*=1\) and \(\lambda_2^*=1/\mathrm{Re}=0.01\).
+
+\paragraph{Inverse and forward tasks.}
+The inverse model jointly estimates \((\lambda_1,\lambda_2)\) and the continuous fields \((u,v,p)\) from \(N_u\) velocity records at space-time coordinates \(\mathbf z_i=(x_i,y_i,t_i)\). For noisy runs, each measured component \(q\in\{u,v\}\) obeys \(q_i^{\mathrm{obs}}=q_i+\alpha\sigma_q\epsilon_{q,i}\), where \(\sigma_q\) is the standard deviation of the clean training values and the \(\epsilon_{q,i}\) are independent standard normal draws. In forward mode, the coefficients are fixed. Velocity is prescribed at the initial time and on the four edges of the wake window. No interior velocity labels at later times enter the forward loss.
+
+\paragraph{Pressure gauge.}
+The momentum equations constrain only spatial pressure gradients, so \(p(x,y,t)+C(t)\) satisfies the same equations for any \(C(t)\). We therefore evaluate pressure after independently subtracting the spatial mean of each predicted and reference time slice. Reference pressure fields are used for evaluation.
+
+\paperfigure{01}{reference-wake}{Reference wake at \(t=10\) from the dataset of Raissi et al.~\cite{raissi2019}. Pressure is centered by subtracting its spatial mean over the wake window.}
+
+\section{Continuous-Time PINN}
+
+A PyTorch MLP maps normalized coordinates \(\mathbf z=(x,y,t)\) to a stream function \(\psi_\theta\) and a pressure field \(\hat p_\theta\). It uses eight hidden layers of width 20, \(\tanh\) activations, and float64 arithmetic. Automatic differentiation yields
+\begin{equation}
+\hat u=\partial_y\psi_\theta,\qquad
+\hat v=-\partial_x\psi_\theta,\qquad
+\partial_x\hat u+\partial_y\hat v=0,
+\label{eq:stream-function}
+\end{equation}
+where the last equality follows from commutation of mixed partial derivatives.
+
+Let \(f_\theta\) and \(g_\theta\) be the horizontal and vertical momentum residuals obtained by moving all terms of Eq.~\eqref{eq:navier-stokes} to the left and substituting the predicted fields. At the observation coordinates \(\mathbf z_i\) and physics collocation coordinates \(\mathbf z_j^f\), respectively, we compute
+\begin{align}
+\mathcal L_{\mathrm{data}}
+&=\frac{1}{N_u}\sum_{i=1}^{N_u}
+ \left[(\hat u(\mathbf z_i)-u_i^{\mathrm{obs}})^2+
+       (\hat v(\mathbf z_i)-v_i^{\mathrm{obs}})^2\right],\\
+\mathcal L_{\mathrm{physics}}
+&=\frac{1}{N_f}\sum_{j=1}^{N_f}
+ \left[f_\theta(\mathbf z_j^f)^2+g_\theta(\mathbf z_j^f)^2\right].
+\end{align}
+\begin{algorithm}[H]
+\caption{Continuous-time inverse PINN}
+\label{alg:inverse-pinn}
+\small
+\begin{algorithmic}[1]
+\Require Velocity observations \(\mathcal D_u\), collocation points \(\mathcal D_f\)
+\Function{LossAndGradient}{$w$}
+    \State \((\theta,\lambda_1,\lambda_2) \gets w\)
+    \State \((\psi_\theta,\hat p_\theta) \gets \text{\textsc{Network}}(\theta,\mathbf z)\)
+    \State \((\hat u,\hat v) \gets (\partial_y\psi_\theta,-\partial_x\psi_\theta)\)
+    \State \(\ell \gets \mathcal L_{\mathrm{data}}(\mathcal D_u;w) + \mathcal L_{\mathrm{physics}}(\mathcal D_f;w)\)
+    \State \Return \(\ell, \nabla_w \ell\)
+\EndFunction
+\State \(w \gets (\theta_0,0,0)\)
+\State \(w \gets\) \textsc{Adam}(\(w\), \textsc{LossAndGradient}, \(5{,}000\) steps)
+\State \(w \gets\) \textsc{L-BFGS}(\(w\), \textsc{LossAndGradient}, at most \(45{,}000\) iterations)
+\State \Return \((\hat\lambda_1,\hat\lambda_2)\) and \((\hat u,\hat v,\hat p)\) from \(w\)
+\end{algorithmic}
+\end{algorithm}
+
+The forward model uses fixed coefficients and minimizes the sum of the initial-velocity, boundary-velocity, physics, and pressure-gauge losses. Section~\ref{sec:experimental-setup} specifies the sampling and evaluation protocol.
+
+\paperfigure{02}{architecture}{Inverse PINN workflow. Automatic differentiation yields the velocities and the derivatives needed for the momentum residuals. The weights and PDE coefficients are optimized jointly.}
+
+\section{Experimental Setup}
+\label{sec:experimental-setup}
+
+\paragraph{Training and evaluation.}
+Experiments A and B jointly optimize the network and coefficients, initialized at zero, with equally weighted velocity and momentum losses. Both use 5,000 Adam steps (learning rate decaying from \(10^{-3}\) to \(10^{-4}\)), followed by up to 45,000 L-BFGS iterations. A uses 5,000 clean space-time velocity records and evaluates residuals at their coordinates. B uses 100 records with 5\% noise and 5,000 separate fixed collocation points. Both reserve 500 clean test records at each of 200 times.
+
+Experiment C fixes the coefficients and supplies the initial velocity and subsequent velocities on all four edges. The long baseline uses 5,000 interior collocation points and 50,000 Adam steps over \([0,19.9]\). The follow-up compares three overlapping windows with one \([0,8]\) model. Both receive a total allowance of 30,000 Adam steps and 15,000 L-BFGS iterations. The appendix details the transfers. Forward tests use 500 interior points at each time after the initial condition.
+
+We report seed 0 for these cases. Coefficient error is \(100|\hat\lambda-\lambda^*|/|\lambda^*|\). Field error is \(100\|\hat q-q\|_2/\|q\|_2\), pooled over the indicated test points, with pressure centered separately at each test time.
+
+\section{Experimental Results and Discussion}
+
+\subsection{Comparison of the three baseline cases}
+
+\begin{table}[htbp]
+\centering
+\caption{Current experimental results}
+\label{tab:results}
+\small
+\begin{tabularx}{\linewidth}{@{}p{.27\linewidth}YYY@{}}
+\toprule
+\textbf{Metric} & \textbf{Experiment A} & \textbf{Experiment B} & \textbf{Experiment C} \\
+\midrule
+Observation count & 5,000 & 100 & IC + BC \\
+Noise level & 0\% & 5\% & 0\% \\
+Additional fixed PDE points & 0 & 5,000 & 5,000 \\
+Adam steps & 5,000 & 5,000 & 50,000 \\
+L-BFGS iterations & 45,000 & 45,000 & 0 \\
+Final combined training loss & \(2.35\times10^{-5}\) & \(8.83\times10^{-6}\) & \(4.901\times10^{-3}\) \\
+Estimated \(\lambda_1\) & 0.9998595 & \(-1.99\times10^{-5}\) & Fixed at 1 \\
+Estimated \(\lambda_2\) & 0.01006541 & \(-6.54\times10^{-7}\) & Fixed at 0.01 \\
+\(\lambda_1\) error & 0.0140\% & Approximately 100.00\% & Not applicable \\
+\(\lambda_2\) error & 0.6541\% & Approximately 100.01\% & Not applicable \\
+Horizontal velocity error & 0.2616\% & 96.83\% & 14.12\% \\
+Vertical velocity error & 1.0608\% & 176.62\% & 53.91\% \\
+Mean-centered pressure error & 1.8784\% & 99.60\% & 64.71\% \\
+Independent test points & 100,000 & 100,000 & 99,500 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The final loss values above represent the combined training objectives recorded for the respective experiments. The forward and inverse objectives have different components and should not be treated as directly comparable optimization targets.
+
+
+\subsection{Inverse identification under contrasting observations}
+In A, both coefficient errors remained large after Adam (92.8\% for convection and 80.9\% for diffusion). After L-BFGS refinement they reached 0.0140\% and 0.6541\%. This is a comparison of successive checkpoints on one trajectory. Figure~\ref{fig:inverse-a-convergence} shows when the coefficients approached their reference values. Pressure, inferred from velocity and momentum balance, had 1.88\% held-out error.
+
+\paperfigure[H]{04}{inverse-a-convergence}{Training the two inverse models. The vertical line marks the switch to L-BFGS. Horizontal lines mark the reference coefficients. The sparse model attains the lower final loss while both coefficients approach zero.}
+
+
+In B, the final training objective was smaller than in A, yet transverse velocity error reached 176.62\% and pressure error reached 99.60\%. Both learned coefficients were close to zero and viscosity became negative. Small coefficients can suppress the contributions of convection and diffusion; time derivatives and pressure gradients still enter the residual. This is a possible explanation for the low loss. Figure~\ref{fig:inverse-comparison} shows the corresponding field error: the dense model recovers the alternating wake and pressure pattern, whereas the sparse model misses both.
+
+\paperfigure[H]{06}{inverse-comparison}{Wake fields at \(t=10\). Each row shares a color scale across the simulation reference and both inverse models. Pressure is centered separately for each field.}
+
+\subsection{Separating observation density from measurement noise}
+We crossed 100 and 5,000 velocity observations with 0\% and 5\% Gaussian noise. All four cells share 5,000 fixed collocation points and 100,000 clean test samples. Within each seed the sparse sample is nested in the dense sample; initialization and coordinates are paired across noise levels. Each run uses 5,000 Adam steps and 5,000 L-BFGS iterations, with a common restart after 2,000 L-BFGS iterations.
+\begin{table}[htbp]\centering\small
+\caption{Fixed-budget inverse errors (percent; mean $\pm$ sample SD) across 5 paired seeds. The final column counts negative viscosity estimates.}\label{tab:paired}
+\setlength{\tabcolsep}{3pt}\begin{tabular}{rrcccccc}\toprule
+Records & Noise & Convection & Diffusion & $u$ & $v$ & Centered $p$ & $\hat\lambda_2<0$ \\ \midrule
+100 & 0\% & $83.3\pm37.9$ & $82.4\pm40.2$ & $39.3\pm16.2$ & $123.8\pm47.3$ & $98.0\pm15.7$ & 2/5\\
+100 & 5\% & $100.1\pm1.5$ & $101.3\pm2.3$ & $43.7\pm1.5$ & $138.9\pm8.8$ & $103.9\pm6.2$ & 3/5\\
+5,000 & 0\% & $9.9\pm5.4$ & $41.8\pm31.9$ & $6.3\pm2.8$ & $23.9\pm10.5$ & $46.4\pm22.0$ & 0/5\\
+5,000 & 5\% & $6.3\pm6.0$ & $42.8\pm20.9$ & $4.7\pm2.7$ & $18.1\pm10.0$ & $34.0\pm22.7$ & 0/5\\
+\bottomrule\end{tabular}\end{table}
+
+At zero noise, increasing coverage reduced mean transverse velocity error from 123.8\% to 23.9\%; at 5\% noise it fell from 138.9\% to 18.1\%. Sparse runs frequently returned coefficients near zero. The large clean sparse errors describe typical performance under this budget; seed 4 partially recovered both coefficients ($\hat\lambda_1=0.845$, $\hat\lambda_2=0.0111$), with 39.5\% transverse velocity error. In dense runs, diffusion remained more variable than convection. The paired noise contrasts varied by metric; these two levels do not establish a general noise-response curve.
+
+\subsection{Experiment C: Forward-Problem Reconstruction and Its Limitations}
+
+Over the full interval the forward baseline has held-out relative errors of 14.12\% for \(u\), 53.91\% for \(v\), and 64.71\% for centered pressure.
+
+Pressure and transverse velocity have the largest relative errors. The latter exposes a specific defect visible in the wake animation: the predicted transverse motion weakens over time even as the reference wake continues to oscillate. At \(t=0\), the spatial root-mean-square (RMS) transverse velocity is 99.6\% of the reference value. At \(t=19.9\), it is only 46.6\%. These ratios describe individual full-field snapshots. The errors above pool held-out interior points across time.
+
+\paragraph{Does the shorter horizon require sliding windows?}
+On the 40,000 common test points through \(t=8\), three overlapping windows reduced transverse velocity error from 37.29\% to 21.47\% relative to the long-interval baseline. The baseline and the sliding windows differed in both time horizon and optimizer schedule. We therefore trained one model jointly over \([0,8]\) with the same total Adam and L-BFGS iteration counts as the three windows. Its transverse velocity error was 9.08\%. The single model already led on the first interval, before any handoff (8.25\% versus 22.22\%). Table~\ref{tab:forward-common} reports the corresponding errors for all three fields.
+
+\begin{table}[htbp]\centering\small
+\caption{Forward reconstruction on the same 500 held-out interior points per time slice, pooled over \(0<t\le8\). Entries are relative \(L^2\) errors in percent.}
+\label{tab:forward-common}
+\begin{tabular}{@{}lrrr@{}}\toprule
+Training strategy & \(u\) & \(v\) & Centered \(p\)\\ \midrule
+Long interval \([0,19.9]\) & 9.47 & 37.29 & 52.82\\
+Three sliding windows & 5.85 & 21.47 & 29.54\\
+Single window \([0,8]\) & 2.77 & 9.08 & 15.69\\ \bottomrule
+\end{tabular}\end{table}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=\linewidth]{figures/error_over_time.png}
+\caption{Reconstruction error over physical time for the three forward strategies. Panels use independent vertical scales. The sliding-window curve switches models just after \(t=4\) and \(t=6\). At \(t=4\), the first and second windows yield transverse errors of 30.19\% and 20.77\% on identical points, explaining the step at the switch.}
+\label{fig:forward-time}\end{figure}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=.86\linewidth]{figures/transverse_wake.png}
+\caption{Transverse velocity at three window endpoints. All nine maps share a color scale. At \(t=8\), the reference wake has upward flow near \(x=3\) followed downstream by downward flow. The long baseline weakens both lobes; the third window recovers more of their amplitude.}
+\label{fig:forward-fields}\end{figure}
+
+\section{Limitations and next tests}
+The two long inverse pilots change density, noise and collocation placement together. Table~\ref{tab:paired} isolates the observation conditions under a shorter common schedule. Five thousand physics points and a single wake geometry limit transfer of these results to other settings.
+
+For forward prediction, the equal-horizon single model took 4.37 recorded hours and the three windows took 3.97 hours. The matched iteration counts leave differences in sample placement, optimizer restarts, and initial-field transfer. The original long baseline used Adam alone. Its late-time attenuation leaves open how much additional refinement could recover.
+
+\section{Conclusion}
+
+The same stream-function PINN faced two distinct tests of reliability in a cylinder wake. In inverse identification, the question was whether velocity measurements constrained the physical coefficients and the pressure field. In forward prediction, it was whether known coefficients and prescribed initial and boundary velocities could sustain the interior wake over time.
+
+With 5,000 clean velocity observations, the convection and diffusion coefficient errors were 0.0140\% and 0.6541\%, and the centered pressure error was 1.88\%. With 100 observations, 5\% noise, and separate collocation points, the fitted coefficients approached zero. That run achieved the lower training loss, yet its held-out transverse velocity error reached 176.62\%. The clean baseline establishes a case in which the coefficients and pressure are recoverable. The stress test shows why those quantities need independent checks before interpreting a small residual as evidence of physical accuracy.
+
+In the forward problem, sliding windows sustained more of the wake than the original long-interval baseline. The equal-horizon comparison favored joint training: one model trained over \([0,8]\) achieved the lowest errors in all three fields at the same total iteration allowance. This conclusion applies to the tested horizon and seed.
+
+Across paired inverse runs at fixed collocation and budget, both noise levels showed substantially lower held-out velocity error with denser observations. For forward prediction, the corresponding check is the growth of reference-field error beyond each new handoff. Together these measurements distinguish fitting the available constraints from recovering the quantities of physical interest.
+
+\begin{thebibliography}{9}
+
+\bibitem{raissi2019}
+M. Raissi, P. Perdikaris, and G. E. Karniadakis, ``Physics-informed neural networks: A deep learning framework for solving forward and inverse problems involving nonlinear partial differential equations,'' \emph{Journal of Computational Physics}, vol. 378, pp. 686--707, 2019. \url{https://doi.org/10.1016/j.jcp.2018.10.045}
+
+\bibitem{karniadakis2021}
+G. E. Karniadakis, I. G. Kevrekidis, L. Lu, P. Perdikaris, S. Wang, and L. Yang, ``Physics-informed machine learning,'' \emph{Nature Reviews Physics}, vol. 3, pp. 422--440, 2021. \url{https://doi.org/10.1038/s42254-021-00314-5}
+
+\bibitem{cai2021}
+S. Cai, Z. Mao, Z. Wang, M. Yin, and G. E. Karniadakis, ``Physics-informed neural networks (PINNs) for fluid mechanics: A review,'' \emph{Acta Mechanica Sinica}, vol. 37, pp. 1727--1738, 2021. \url{https://doi.org/10.1007/s10409-021-01148-1}
+
+\bibitem{wang2021}
+S. Wang, Y. Teng, and P. Perdikaris, ``Understanding and mitigating gradient flow pathologies in physics-informed neural networks,'' \emph{SIAM Journal on Scientific Computing}, vol. 43, no. 5, pp. A3055--A3081, 2021. \url{https://doi.org/10.1137/20M1318043}
+
+\bibitem{krishnapriyan2021}
+A. S. Krishnapriyan, A. Gholami, S. Zhe, R. M. Kirby, and M. W. Mahoney, ``Characterizing possible failure modes in physics-informed neural networks,'' in \emph{Advances in Neural Information Processing Systems}, vol. 34, 2021.
+
+\bibitem{wu2023}
+C. Wu, M. Zhu, Q. Tan, Y. Kartha, and L. Lu, ``A comprehensive study of non-adaptive and residual-based adaptive sampling for physics-informed neural networks,'' \emph{Computer Methods in Applied Mechanics and Engineering}, vol. 403, article 115671, 2023. \url{https://doi.org/10.1016/j.cma.2022.115671}
+
+\bibitem{project-repo}
+SciML-PINN Project Team, ``SciML-PINN-project: Continuous-time physics-informed neural networks for cylinder wake reconstruction and parameter identification,'' GitHub repository, 2026. \url{https://github.com/JunjiaZhangMax/SciML-PINN-project}
+
+\end{thebibliography}
+\clearpage
+\appendix
+\section{Reproducibility}
+The project repository~\cite{project-repo} documents data preparation, model construction, training and evaluation. Saved runs include configurations, observation and collocation indices, noise and split seeds, optimizer histories, checkpoints and held-out predictions. Time-slice maps display the full spatial grid; field-error statistics use the saved test indices.
+
+\section{Window transfers and the equal-horizon control}
+Each window spans four time units and advances by two. Only the first uses the reference initial velocity. Later windows inherit the preceding network's weights and take their initial velocities from its frozen predictions. Boundary velocities are supplied throughout.
+
+\begin{figure}[ht]
+\centering\includegraphics[width=.94\linewidth]{figures/window_schedule.png}
+\caption{Arrows mark the initial-field transfers at $t=2$ and $t=4$. Dark segments identify the interval retained from each model. At $t=4$, the first and second models have transverse errors of 30.19\% and 20.77\% on identical points. The switch on the next frame explains the step in Fig.~\ref{fig:forward-time}.}
+\end{figure}
+
+\begin{table}[ht]
+\centering\small
+\caption{Equal-horizon comparison. Columns give pooled relative $L^2$ error (\%).}
+\begin{tabular}{@{}lrrrrrr@{}}\toprule
+&\multicolumn{3}{c}{Single window}&\multicolumn{3}{c}{Sliding windows}\\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Time interval & $u$ & $v$ & $p$ & $u$ & $v$ & $p$\\ \midrule
+$(0,4]$ & 2.33 & 8.25 & 14.52 & 5.90 & 22.22 & 31.54\\
+$(4,6]$ & 2.90 & 9.18 & 16.40 & 6.15 & 22.23 & 30.05\\
+$(6,8]$ & 3.39 & 10.44 & 17.13 & 5.44 & 19.04 & 24.48\\ \bottomrule
+\end{tabular}
+\end{table}
+
+\clearpage
+\section{Velocity and pressure maps at the second handoff's endpoint}
+At \(t=8\), the third window covers a time beyond either earlier window. Both models recover a streamwise velocity deficit. The long baseline produces weaker cross-stream motion and a smoother pressure distribution near the inlet of the wake window. Over \(6<t\le8\), the corresponding centered-pressure errors are 63.25\% for the long baseline and 24.48\% for the third window. These interval errors use held-out interior locations; the maps show one full spatial slice.
+
+\begin{figure}[H]\centering
+\includegraphics[width=.96\linewidth]{figures/fields_at_t8.png}
+\caption{Streamwise velocity, transverse velocity, and centered pressure at \(t=8\), with a shared scale within each row. The columns show the simulation reference, long baseline, and third window.}
+\end{figure}
+
+\end{document}

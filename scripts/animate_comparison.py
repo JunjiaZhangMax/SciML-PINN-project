@@ -35,6 +35,11 @@ def load_comparison(run, data_path, device_name):
         lower, upper = samples["lower"], samples["upper"]
     data = load_data(data_path)
     frames = np.flatnonzero((data.times >= lower[2]) & (data.times <= upper[2] + 1e-10))
+    # Window models share full-domain normalization bounds, but are evaluated
+    # only over the interval actually used for training.
+    if config.window_start is not None:
+        frames = frames[(data.times[frames] >= config.window_start - 1e-10)
+                        & (data.times[frames] <= config.time_end + 1e-10)]
     indices = (np.arange(len(data.xy))[:, None] * len(data.times) + frames).ravel()
     device = torch.device("cuda" if device_name == "auto" and torch.cuda.is_available()
                           else "cpu" if device_name == "auto" else device_name)

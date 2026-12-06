@@ -172,12 +172,13 @@ class TrainingTests(unittest.TestCase):
 
     def test_legacy_configs_keep_their_fingerprint_and_stay_adam_only(self):
         legacy = self.config.to_dict()
-        for key in ("adam_lr_final", "use_lbfgs", "init_from"):
+        for key in ("adam_lr_final", "use_lbfgs", "init_from", "window_start"):
             legacy.pop(key)
         import hashlib
         expected = hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
         self.assertEqual(self.config.fingerprint, expected)
         self.assertEqual(Config.from_dict(legacy).fingerprint, expected)
+        self.assertNotEqual(replace(self.config, window_start=0.0).fingerprint, expected)
         for change in ({"adam_lr_final": 1e-4}, {"use_lbfgs": True}, {"init_from": "other"}):
             self.assertNotEqual(replace(self.config, **change).fingerprint, expected)
         # lbfgs_steps=2 without use_lbfgs is the pre-existing meaning: ignored.

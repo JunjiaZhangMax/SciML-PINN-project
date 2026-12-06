@@ -77,8 +77,8 @@ class Config:
                     "adam_steps", "lbfgs_steps"):
             if type(getattr(self, key)) is not int or getattr(self, key) < 0:
                 raise ValueError(f"{key} must be a nonnegative integer")
-        if self.adam_steps == 0:
-            raise ValueError("At least one Adam step is required")
+        if self.adam_steps == 0 and not (self.init_from and self.use_lbfgs and self.lbfgs_steps > 0):
+            raise ValueError("At least one Adam step is required unless continuing a checkpoint with L-BFGS")
         if not math.isfinite(self.adam_lr) or self.adam_lr <= 0:
             raise ValueError("adam_lr must be positive and finite")
         if self.adam_lr_final is not None and not (

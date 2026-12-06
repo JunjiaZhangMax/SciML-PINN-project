@@ -3,6 +3,7 @@
 从仓库根目录运行。核心训练使用 `python -m sciml train`，以下脚本处理实验组合和展示。
 
 - [run_inverse.py](run_inverse.py) 按观测数、噪声和种子组合运行反问题，具体例子见[配置说明](../configs/README.md)。
+- [measure_inverse_learning.py](measure_inverse_learning.py) 复跑 100 个无噪声观测点的五种子实验，每 100 步在同一批留出数据上计算速度误差。`python -m scripts.measure_inverse_learning --configs configs/inverse_factorial`，结果保存在 `runs/inverse_learning_curve/`。
 - [export_configs.py](export_configs.py) 导出课程计划中的 25 组配置。
 - [testing_data_plot.py](testing_data_plot.py) 查看指定时刻的参考速度和压力快照。
 - [diagnose_forward.py](diagnose_forward.py) 分析已有正问题结果中的入口误差和尾流衰减。

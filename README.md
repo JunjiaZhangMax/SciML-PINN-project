@@ -10,7 +10,7 @@
 - **运行单个实验**：在 [configs/](configs/README.md) 选配置，按[训练说明](docs/TRAINING.md)启动、恢复或评估。
 - **比较反问题配置**：用 [run_inverse.py](scripts/run_inverse.py) 指定观测数、噪声和种子，预览组合后加 `--run` 执行。各组结果和汇总表保存在指定的 `runs/` 子目录。
 - **查看数据与结果**：[data/](data/README.md) 存参考数据，`runs/` 存本地训练日志、模型与指标，[output/](output/) 存展示文件。[脚本索引](scripts/README.md) 说明如何生成快照和动画。
-- **准备课程提交**：使用[报告提纲](docs/deliverables/report_outline.md)和[展示提纲](docs/deliverables/presentation_outline.md)。[原始实验约定](docs/planning/DESIGN.md)与[实施清单](docs/planning/ROADMAP.md)用于回顾小组计划。
+- **查看课程报告与实验设置**：最终报告的 [LaTeX 源文件](docs/deliverables/cylinder_wake_report.tex)和依赖图表在同一个目录。在该目录用 LaTeX 编译，或将源文件与 `figures/` 一并上传 Overleaf。报告中使用的配置见[配置说明](configs/README.md)。
 
 ## 跑通一次
 

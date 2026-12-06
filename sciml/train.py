@@ -1,6 +1,7 @@
 """Prepare data, train with Adam and optional L-BFGS, then save and evaluate."""
 
 import csv
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 import math
 from pathlib import Path
@@ -89,7 +90,8 @@ def _load_initial_state(config: Config, runs_dir: Path, data_sha256: str,
 
 
 def train(config: Config, data_path: Path = DEFAULT_DATA,
-          runs_dir: Path = Path("runs"), resume: bool = False) -> Path:
+          runs_dir: Path = Path("runs"), resume: bool = False, *,
+          on_record: Callable[[PINN, dict], None] | None = None) -> Path:
     """Adam, then optional L-BFGS; save periodically. Resume needs the same config and data."""
     # 1. Prepare the output directory, data, and model.
     config.validate()
@@ -161,6 +163,8 @@ def train(config: Config, data_path: Path = DEFAULT_DATA,
             writer.writerow(row)
         print(f"[{stage}] step={step} loss={values['total']:.6g} "
               f"lambda=({row['lambda1']:.6g}, {row['lambda2']:.6g})", flush=True)
+        if on_record is not None:
+            on_record(model, row)
         return values["total"]
 
     # 2. Adam: clear gradients, compute gradients, update weights.
