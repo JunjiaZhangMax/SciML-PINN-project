@@ -1,20 +1,20 @@
-# SciML：圆柱尾流 PINN
+# Cylinder Wake PINNs
 
-给定圆柱下游的一部分速度观测，我们希望恢复速度、压力，并识别 Navier–Stokes 方程的对流与黏性系数。正问题固定系数，用初始和边界速度检验实现；反问题从散布的速度观测学习系数。
+This scientific machine learning project uses physics-informed neural networks (PINNs) to study two problems in the wake behind a cylinder. The **forward problem** uses known Navier–Stokes coefficients and prescribed initial and boundary velocities to predict the flow. The **inverse problem** uses scattered velocity observations to reconstruct velocity and pressure and estimate the convection and diffusion coefficients.
 
-**第一次看项目？** 先读[中文原理说明](docs/PROJECT_GUIDE.md)或[英文版](docs/PROJECT_GUIDE.en.md)。想看效果，下载后用浏览器打开[预测与真值动画](output/forward_comparison.html)。
+Start with the [English project guide](docs/PROJECT_GUIDE.en.md) or the [Chinese project guide](docs/PROJECT_GUIDE.md). To see a prediction alongside the reference flow, download the [comparison animation](output/forward_comparison.html) and open it in a browser.
 
-## 按任务找入口
+## Experiments and report
 
-- **安排和勾选实验**：打开[实验清单](docs/planning/EXPERIMENTS.md)，每次训练单独记录配置、完成状态和结果位置。
-- **运行单个实验**：在 [configs/](configs/README.md) 选配置，按[训练说明](docs/TRAINING.md)启动、恢复或评估。
-- **比较反问题配置**：用 [run_inverse.py](scripts/run_inverse.py) 指定观测数、噪声和种子，预览组合后加 `--run` 执行。各组结果和汇总表保存在指定的 `runs/` 子目录。
-- **查看数据与结果**：[data/](data/README.md) 存参考数据，`runs/` 存本地训练日志、模型与指标，[output/](output/) 存展示文件。[脚本索引](scripts/README.md) 说明如何生成快照和动画。
-- **查看课程报告与实验设置**：最终报告的 [LaTeX 源文件](docs/deliverables/cylinder_wake_report.tex)和依赖图表在同一个目录。在该目录用 LaTeX 编译，或将源文件与 `figures/` 一并上传 Overleaf。报告中使用的配置见[配置说明](configs/README.md)。
+- The [experiment checklist](docs/planning/EXPERIMENTS.md) records the configuration, status, and output location for each experiment.
+- To run a single experiment, choose a JSON file from the [configuration guide](configs/README.md) and follow the [training instructions](docs/TRAINING.md).
+- To compare inverse experiments across observation counts, noise levels, and random seeds, use [run_inverse.py](scripts/run_inverse.py). It previews the combinations by default. Add `--run` to train and save per-run results and a summary in the specified directory under `runs/`.
+- The [data guide](data/README.md) describes the reference dataset. Training writes logs, checkpoints, and metrics to `runs/`. The [script index](scripts/README.md) shows how to generate snapshots and animations, and [output/](output/) contains example outputs.
+- Compile the [final report](docs/deliverables/cylinder_wake_report.tex) from `docs/deliverables/`, or upload the LaTeX source and its `figures/` directory together to Overleaf.
 
-## 跑通一次
+## Run the inverse baseline
 
-在仓库根目录、已安装适合本机的 PyTorch 的 Python 环境中执行：
+From the repository root, run the following in a Python environment with a PyTorch build that supports your hardware.
 
 ```powershell
 python -m pip install -e .
@@ -23,14 +23,14 @@ python -m sciml train --config configs/inverse_baseline.json
 python -m sciml plot --run runs/inverse_baseline
 ```
 
-这份反问题配置会训练 50,000 步 Adam。训练结束会自动评估，指标在 `runs/<name>/metrics.json`。如需重新评估，运行 `python -m sciml evaluate --run runs/<name>`。恢复中断的训练时，用原配置运行 train 并加上 `--resume`。
+The baseline runs 50,000 Adam steps. It automatically evaluates the final checkpoint and writes metrics to `runs/inverse_baseline/metrics.json`. To evaluate an existing checkpoint again, run `python -m sciml evaluate --run runs/inverse_baseline`. To resume training, repeat the training command with the same configuration and add `--resume`.
 
-## 从哪里读代码
+## Code structure
 
-1. [data.py](sciml/data.py)：读入参考数据，准备初始条件、边界或散布观测。
-2. [model.py](sciml/model.py) → [physics.py](sciml/physics.py) → [losses.py](sciml/losses.py)：从坐标得到流函数与压力，通过求导得到速度，再计算数据误差和方程残差。
-3. [train.py](sciml/train.py) → [evaluate.py](sciml/evaluate.py)：Adam 更新参数、保存检查点，再用独立测试点计算误差。
+1. [data.py](sciml/data.py) loads the reference data and prepares initial and boundary values or scattered observations, depending on the experiment.
+2. [model.py](sciml/model.py) predicts the stream function and pressure from space-time coordinates. [physics.py](sciml/physics.py) uses automatic differentiation to recover velocity and compute equation residuals. [losses.py](sciml/losses.py) combines the data and physics terms.
+3. [train.py](sciml/train.py) optimizes the model with Adam and can follow it with L-BFGS. It saves checkpoints for [evaluate.py](sciml/evaluate.py), which computes errors on held-out points.
 
-[训练与输出说明](docs/TRAINING.md) · [选择实验配置](configs/README.md) · [生成快照与动画](scripts/README.md) · [原作者的代码与数据](https://github.com/maziarraissi/PINNs)
+Run the tests with `python -m unittest discover -s tests`.
 
-运行测试：`python -m unittest discover -s tests`。
+The reference simulation data are available in the [original PINNs repository](https://github.com/maziarraissi/PINNs).
